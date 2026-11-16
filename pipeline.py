@@ -36,7 +36,7 @@ def batch_files(inbox: Path, name: str) -> tuple[Path, Path | None]:
     for file in (batch, marker, costs):
         if file.is_symlink():
             raise ValueError('Inbox files cannot be symlinks')
-    manifest = json.loads(marker.read_text(encoding='utf-8'))
+    manifest = retail.read_json(marker)
     if not isinstance(manifest, dict) or set(manifest) != {'batch_sha256', 'costs_sha256'}:
         raise ValueError('Invalid READY.json manifest')
     if digest(batch) != manifest['batch_sha256']:
@@ -48,16 +48,26 @@ def batch_files(inbox: Path, name: str) -> tuple[Path, Path | None]:
 
 
 def publish_batches(inbox: Path, names: list[str]) -> dict:
-    # Validate every ready file before starting database writes. A valid package
-    # must remain immutable after publication; READY.json is published last.
-    files = [batch_files(inbox, name) for name in names]
-    for batch, costs in files:
-        retail.events(batch, costs)
-    new_versions = 0
-    for batch, costs in files:
-        result = json.loads(retail.load(batch, costs))
-        new_versions += result['new_versions']
-    return {'batches': len(files), 'new_versions': new_versions}
+    # Load exactly the bytes verified during preflight, even if a producer later
+    # changes the inbox. Recheck copied bytes before any database publication.
+    with tempfile.TemporaryDirectory(prefix='retail-inbox-') as temp:
+        snapshot = Path(temp)
+        files = []
+        for name in names:
+            batch, costs = batch_files(inbox, name)
+            destination = snapshot/name
+            destination.mkdir()
+            for source in (batch, batch.parent/'READY.json', costs):
+                if source is not None:
+                    (destination/source.name).write_bytes(source.read_bytes())
+            files.append(batch_files(snapshot, name))
+        for batch, costs in files:
+            retail.events(batch, costs)
+        new_versions = 0
+        for batch, costs in files:
+            result = json.loads(retail.load(batch, costs))
+            new_versions += result['new_versions']
+        return {'batches': len(files), 'new_versions': new_versions}
 
 
 def validate_and_report(reports: Path) -> dict:
@@ -95,8 +105,10 @@ def prepare_demo(inbox: Path) -> None:
             destination = inbox/name
             if destination.exists():
                 batch, costs = batch_files(inbox, name)
-                if batch.read_bytes() != (generated/filename).read_bytes() or (
-                        has_costs and (costs is None or costs.read_bytes() != (generated/'costs.csv').read_bytes())):
+                expected_costs = (generated/'costs.csv').read_bytes() if has_costs else None
+                actual_costs = costs.read_bytes() if costs is not None else None
+                if (batch.read_bytes() != (generated/filename).read_bytes()
+                        or actual_costs != expected_costs):
                     raise ValueError(f'{name}: existing demo package differs; preserved without changes')
                 continue
             with tempfile.TemporaryDirectory(prefix='.preparing-', dir=inbox) as staging:

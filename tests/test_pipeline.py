@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pipeline import batch_files, prepare_demo, publish_batches, ready_batches
+from pipeline import batch_files, digest, prepare_demo, publish_batches, ready_batches
 
 
 class InboxTests(unittest.TestCase):
@@ -29,6 +29,64 @@ class InboxTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                     publish_batches(inbox, ready_batches(inbox))
                 load.assert_not_called()
+
+    def test_publication_uses_verified_snapshots_if_original_files_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            inbox = Path(temp)
+            prepare_demo(inbox)
+            expected = [(inbox/name/'batch.json').read_bytes() for name in ready_batches(inbox)]
+            published = []
+            snapshots = []
+
+            def load_snapshot(batch, costs):
+                published.append(batch.read_bytes())
+                snapshots.append(batch)
+                if len(published) == 1:
+                    # Simulate a producer overwriting a later file during publication.
+                    (inbox/'02-return/batch.json').write_text('{}', encoding='utf-8')
+                return json.dumps({'new_versions': 0})
+
+            with patch('retail.load', side_effect=load_snapshot):
+                self.assertEqual(publish_batches(inbox, ready_batches(inbox)),
+                                 {'batches': 3, 'new_versions': 0})
+            self.assertEqual(published, expected)
+            self.assertTrue(all(not path.exists() for path in snapshots))
+
+    def test_change_during_snapshot_copy_prevents_database_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            inbox = Path(temp)
+            prepare_demo(inbox)
+
+            def change_after_verification(root, name):
+                result = batch_files(root, name)
+                if root == inbox:
+                    result[0].write_text('{}', encoding='utf-8')
+                return result
+
+            with patch('pipeline.batch_files', side_effect=change_after_verification), \
+                    patch('retail.load') as load:
+                with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                    publish_batches(inbox, ready_batches(inbox))
+                load.assert_not_called()
+
+    def test_duplicate_manifest_keys_and_unexpected_demo_costs_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            inbox = Path(temp)
+            prepare_demo(inbox)
+            marker = inbox/'02-return/READY.json'
+            manifest = json.loads(marker.read_text(encoding='utf-8'))
+            marker.write_text('{"batch_sha256": "ignored",' +
+                              json.dumps(manifest)[1:], encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Duplicate JSON key'):
+                batch_files(inbox, '02-return')
+            marker.write_text(json.dumps(manifest), encoding='utf-8')
+            costs = inbox/'02-return/costs.csv'
+            costs.write_bytes((inbox/'01-sales/costs.csv').read_bytes())
+            manifest['costs_sha256'] = digest(costs)
+            marker.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'existing demo package differs'):
+                prepare_demo(inbox)
+            self.assertTrue(costs.exists())
 
     def test_path_traversal_and_changed_demo_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

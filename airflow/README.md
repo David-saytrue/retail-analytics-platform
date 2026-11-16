@@ -48,7 +48,9 @@ An empty inbox is a successful no-op and downstream tasks are skipped. Otherwise
 
 1. Discover ready directories in lexical order. Prefix dependent packages with
    ordered names such as `01-sales`, `02-return`, `03-correction`.
-2. Verify SHA-256 checksums and validate all ready packages before database writes.
+2. Copy ready packages into a private temporary snapshot, recheck SHA-256 checksums,
+   and validate every snapshot before database writes. Publication reads these exact
+   copies, so later changes to the inbox cannot replace already verified input.
 3. Publish packages sequentially using the existing raw/model/check transaction.
 4. Run quality checks again and atomically write `data/reports/latest.json`.
 
@@ -68,6 +70,9 @@ it must not be interpreted as the current failed run's success. Airflow run stat
 
 Each directory under `data/inbox/` contains `batch.json`, optional `costs.csv`, and
 `READY.json` with exactly `batch_sha256` and `costs_sha256` (null when no costs file).
+Duplicate JSON keys are rejected in both manifests and source records. Cost CSVs
+require unique `product_id`, `effective_from`, `unit_cost`, `updated_at` headers
+and complete rows. Header order is unrestricted; a header-only file is allowed.
 Names allow ASCII letters, digits, underscores, hyphens and dots, starting with an
 alphanumeric character. Dot-prefixed staging directories are ignored. Symlinked
 packages/files are not accepted. Publish READY.json **last**, after closing both
