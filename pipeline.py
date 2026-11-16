@@ -71,25 +71,30 @@ def publish_batches(inbox: Path, names: list[str]) -> dict:
 
 
 def validate_and_report(reports: Path) -> dict:
-    retail.psql((retail.ROOT/'sql/03_checks.sql').read_text(encoding='utf-8'))
-    totals = json.loads(retail.psql("""
+    # All checks and totals must observe the same committed warehouse version.
+    checks = (retail.ROOT/'sql/03_checks.sql').read_text(encoding='utf-8')
+    totals = json.loads(retail.psql(
+        'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n' + checks + """
         SELECT json_build_object(
             'net_revenue', coalesce(sum(net_revenue), 0)::text,
             'gross_profit', coalesce(sum(gross_profit), 0)::text,
             'orders', count(DISTINCT order_id)) FROM mart.sales_line;
+        COMMIT;
     """))
     result = {'validated_at_utc': datetime.now(timezone.utc).isoformat(),
               'status': 'success', 'currency': 'GEL', **totals}
     reports.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=reports,
-                                     prefix='.report-', suffix='.json', delete=False) as stream:
-        temporary = Path(stream.name)
-        json.dump(result, stream, indent=2)
-        stream.write('\n')
+    temporary = None
     try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=reports,
+                                         prefix='.report-', suffix='.json', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(result, stream, indent=2)
+            stream.write('\n')
         os.replace(temporary, reports/'latest.json')
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return result
 
 

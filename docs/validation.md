@@ -95,3 +95,31 @@ This completes the local portfolio v1 scope: ingestion, warehouse, financial mar
 quality/recovery checks, Airflow scheduling and a working snapshot Power BI report.
 Production operations, direct Power BI connector refresh and Power BI Service
 publishing remain outside the verified scope.
+
+## Ingestion and report hardening: November 16, 2026
+
+Environment: Windows, Python 3.10, PostgreSQL 17 in a newly initialized local
+cluster bound to 127.0.0.1:55441. Each integration suite used its own newly created
+database; no existing database was reset or volume removed. The test cluster was
+stopped after verification.
+
+- Unit suite: 12 tests passed. New regressions cover duplicate JSON keys, malformed
+  cost CSV headers/rows, inbox mutation during snapshot copying and publication,
+  duplicate manifest keys, unexpected demo costs, and report write failures.
+- `python tests/integration.py`: passed, including all seven transactional rollback
+  cases, retries, historical costs, corrections and partial-return rounding.
+- `python tests/inbox_integration.py`: passed, including replay, rejection,
+  quarantine, recovery, financial reconciliation and preservation of the previous report.
+- `python tests/report_integration.py`: passed against two coordinated PostgreSQL
+  sessions. A writer commits a source correction between quality checks and totals.
+  The in-progress report retains its checked totals (190.00 / 98.00 GEL); the next
+  report sees the correction (191.00 / 99.00 GEL). The test reproduced the mismatch
+  before the Repeatable Read fix. CI now runs this suite in a separate database.
+- `python -m compileall -q retail.py pipeline.py tests`: passed.
+- Combined application/Airflow Compose configuration: passed `config --quiet`.
+- `git diff --check`: passed; authored changes were reviewed for English text.
+
+Docker Engine was stopped in this session, so image builds and the actual Airflow
+DAG runtime were not revalidated. Power BI files and measures were unchanged.
+The new concurrency test covers report snapshot consistency, not simultaneous
+full loader executions or abrupt process termination.

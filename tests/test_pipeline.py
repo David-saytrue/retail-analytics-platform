@@ -4,10 +4,33 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pipeline import batch_files, digest, prepare_demo, publish_batches, ready_batches
+from pipeline import batch_files, digest, prepare_demo, publish_batches, ready_batches, validate_and_report
 
 
 class InboxTests(unittest.TestCase):
+    def test_failed_report_preserves_previous_file_and_cleans_temporary_files(self):
+        totals = json.dumps({'net_revenue': '190.00', 'gross_profit': '98.00', 'orders': 2})
+        with tempfile.TemporaryDirectory() as temp:
+            reports = Path(temp)
+            previous = b'{"status": "previous"}\n'
+            (reports/'latest.json').write_bytes(previous)
+            with patch('retail.psql', side_effect=RuntimeError('DQ failed')):
+                with self.assertRaisesRegex(RuntimeError, 'DQ failed'):
+                    validate_and_report(reports)
+            self.assertEqual((reports/'latest.json').read_bytes(), previous)
+            with patch('retail.psql', return_value=totals), \
+                    patch('pipeline.json.dump', side_effect=OSError('disk full')):
+                with self.assertRaisesRegex(OSError, 'disk full'):
+                    validate_and_report(reports)
+            self.assertEqual((reports/'latest.json').read_bytes(), previous)
+            self.assertEqual(sorted(path.name for path in reports.iterdir()), ['latest.json'])
+            with patch('retail.psql', return_value=totals), \
+                    patch('pipeline.os.replace', side_effect=OSError('replace failed')):
+                with self.assertRaisesRegex(OSError, 'replace failed'):
+                    validate_and_report(reports)
+            self.assertEqual((reports/'latest.json').read_bytes(), previous)
+            self.assertEqual(sorted(path.name for path in reports.iterdir()), ['latest.json'])
+
     def test_incomplete_package_is_not_discovered_and_demo_is_repeatable(self):
         with tempfile.TemporaryDirectory() as temp:
             inbox = Path(temp)

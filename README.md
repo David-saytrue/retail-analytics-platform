@@ -171,6 +171,9 @@ python tests/integration.py
 Integration tests reject existing application schemas and never reset databases.
 Use a fresh test database for each run. Coverage includes retries, corrections,
 old batches, partial returns, historical costs, rounding and atomic rollback.
+`tests/inbox_integration.py` and `tests/report_integration.py` each require another
+empty dedicated database. The latter coordinates two real PostgreSQL sessions to
+verify that report quality checks and totals share one consistent snapshot.
 SQL validates references, quantities, source reconciliation and order consistency.
 
 Raw ingestion is incremental; the SQL model currently refreshes from all latest
@@ -182,7 +185,8 @@ Ready packages are retained and replayed rather than tracked in an optimized fil
 Transactions are atomic per package, not for an entire multi-package DAG run.
 
 The [CI workflow](.github/workflows/ci.yml) runs unit tests and the end-to-end
-PostgreSQL scenarios plus DAG import in the pinned Airflow image on push and pull request. It also supports manual runs.
+PostgreSQL, inbox and report concurrency scenarios plus DAG import in the pinned
+Airflow image on push and pull request. It also supports manual runs.
 See [GitHub Actions](https://github.com/David-saytrue/retail-analytics-platform/actions)
 for the latest execution status.
 

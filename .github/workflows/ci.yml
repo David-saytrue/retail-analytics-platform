@@ -38,6 +38,11 @@ jobs:
       - run: python tests/inbox_integration.py
         env:
           PGDATABASE: retail_inbox_ci
+      - name: Create a separate report concurrency test database
+        run: createdb retail_report_ci
+      - run: python tests/report_integration.py
+        env:
+          PGDATABASE: retail_report_ci
   airflow:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -52,7 +52,10 @@ An empty inbox is a successful no-op and downstream tasks are skipped. Otherwise
    and validate every snapshot before database writes. Publication reads these exact
    copies, so later changes to the inbox cannot replace already verified input.
 3. Publish packages sequentially using the existing raw/model/check transaction.
-4. Run quality checks again and atomically write `data/reports/latest.json`.
+4. Run quality checks and calculate totals in one read-only Repeatable Read
+   transaction, then atomically write `data/reports/latest.json`. The checks and
+   totals use the same committed database snapshot during concurrent publication.
+   Failed report writes preserve the previous report and remove temporary files.
 
 The Airflow task and run status show failures; `ops.runs` records database attempts.
 Malformed input rejected before connecting has no database audit row. Retrying a task
