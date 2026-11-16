@@ -121,8 +121,11 @@ conflicting payloads with identical business keys and timestamps are rejected.
 
 ## Ingestion and reliability
 
-Python validates input fields, dates and decimal money strings. Each database
-attempt is recorded in ops.runs. A single transaction serializes publication,
+Python validates input fields, dates and decimal money strings. Every input
+JSON object must have unique keys, including nested source records. Cost CSVs
+must have exactly the four documented columns with unique headers and complete rows;
+column order is unrestricted and a header-only file is a valid empty update.
+Each database attempt is recorded in ops.runs. A single transaction serializes publication,
 accepts raw versions, refreshes the model, runs quality checks and marks success.
 Failure rolls back raw and model changes; failed status is recorded separately.
 Malformed input is rejected before connecting and has no database run entry.

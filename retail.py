@@ -90,15 +90,37 @@ def normalize(entity: str, row: dict) -> dict:
     return row
 
 
+def read_json(path: Path) -> object:
+    """Reject ambiguous objects instead of silently keeping the last value."""
+    def unique_object(pairs: list[tuple[str, object]]) -> dict:
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'Duplicate JSON key: {key}')
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+
+
 def events(batch: Path, costs: Path | None) -> list[dict]:
-    source = json.loads(batch.read_text(encoding='utf-8'))
+    source = read_json(batch)
     if not isinstance(source, dict) or set(source) - (set(FIELDS) - {'costs'}):
         raise ValueError('Batch must contain only customers/products/sales/returns arrays')
     if costs:
         with costs.open(encoding='utf-8', newline='') as stream:
-            source['costs'] = list(csv.DictReader(stream))
-        for row in source['costs']:
-            row['product_id'] = int(row['product_id'])
+            reader = csv.DictReader(stream)
+            headers = reader.fieldnames or []
+            if len(headers) != len(FIELDS['costs']) or set(headers) != FIELDS['costs']:
+                raise ValueError(f'costs: expected exactly {sorted(FIELDS["costs"])} headers')
+            source['costs'] = []
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError(f'costs: incomplete or extra fields at CSV line {reader.line_num}')
+                if not row['product_id'].isascii() or not row['product_id'].isdecimal():
+                    raise ValueError(f'costs.product_id: expected decimal digits at CSV line {reader.line_num}')
+                row['product_id'] = int(row['product_id'])
+                source['costs'].append(row)
     versions = {}
     for entity, rows in source.items():
         if not isinstance(rows, list):
