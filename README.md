@@ -2,91 +2,114 @@
 
 [![Retail analytics checks](https://github.com/David-saytrue/retail-analytics-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/David-saytrue/retail-analytics-platform/actions/workflows/ci.yml)
 
-An end-to-end Data Engineering / BI portfolio project using synthetic retail data.
-Python ingests sales and returns into PostgreSQL; SQL builds a warehouse and
-validated financial marts. A working Power BI report and editable project are included in [powerbi](powerbi/README.md).
-The report defaults to a verified synthetic SQL snapshot and supports switching to
-PostgreSQL import; direct connector refresh has not yet been verified.
-Apache Airflow 3.3.1 orchestrates immutable file ingestion, transactional warehouse
-publication and quality checks every day at 06:00 Asia/Tbilisi.
+A data engineering and BI portfolio project that turns synthetic retail files
+into a PostgreSQL warehouse and a Power BI report. The main demo shows how to
+investigate **why a report still shows figures from the previous load**.
 
-## Report preview
+When a malformed cost CSV is rejected, the previous financial results stay
+available. A read-only monitor shows the rejection, the last successful load,
+and the latest accepted source timestamp. FastAPI exposes those facts, and an
+optional local agent explains them using the same evidence.
 
-![Retail analytics Power BI report showing revenue, profit, orders, returns and product performance](docs/images/retail-overview.png)
+[Quick start](#quick-start) · [Failure and recovery demo](#failure-and-recovery-demo) · [API and agent](#api-and-agent) · [Power BI report](#power-bi-report) · [Tests](#tests)
 
-Actual Power BI report export using the verified synthetic SQL snapshot.
-Download the [interactive PBIX](powerbi/Retail%20Analytics/Retail%20Analytics.pbix) to explore filters.
+## Power BI report
 
-## Complete local demo: Windows / PowerShell 7
+![Power BI report with retail revenue, profit, orders, returns, and product performance](docs/images/retail-overview.png)
 
-With Docker Desktop running, use the helper from this repository:
+The included snapshot shows **190 GEL net revenue**, **98 GEL gross profit**,
+**2 orders**, and an **average order value of 140 GEL**. Open the
+[PBIX report](powerbi/Retail%20Analytics/Retail%20Analytics.pbix) in Power BI
+Desktop or use the [editable PBIP project](powerbi/Retail%20Analytics/Retail%20Analytics.pbip).
+The report opens with the verified embedded SQL snapshot. Direct PostgreSQL
+refresh is configured as an option and remains unverified. See the
+[Power BI guide](powerbi/README.md).
 
-```powershell
-./scripts/retail.ps1 -Action Start
-./scripts/retail.ps1 -Action PrepareDemo
-./scripts/retail.ps1 -Action Trigger
-./scripts/retail.ps1 -Action Status
-./scripts/retail.ps1 -Action CopyAirflowPassword
+## How it works
+
+```mermaid
+flowchart LR
+    Files["Sales and returns JSON<br/>Costs CSV"] --> Loader["Python validation and load"]
+    Airflow["Airflow schedule"] --> Loader
+    Loader --> Warehouse["PostgreSQL warehouse<br/>Raw versions, star schema, marts"]
+    Loader --> Journal["PostgreSQL run journal<br/>ops.runs"]
+    Warehouse --> Snapshot["Exported SQL snapshot"]
+    Snapshot --> BI["Power BI"]
+    Journal --> Monitor["Read-only monitor"]
+    Warehouse --> Monitor
+    Monitor --> CLI["CLI JSON"]
+    Monitor --> API["FastAPI<br/>Status and diagnosis"]
+    Model["Optional local Ollama model"] --> API
 ```
 
-Open [local Airflow](http://localhost:8086) as `admin` and paste the copied password.
-The helper preserves database credentials in ignored, Windows-user-encrypted local
-storage. It will not invent new passwords for existing database volumes.
-Read the [Airflow runbook](airflow/README.md) for setup, input contracts, retries,
-failure recovery and other operating systems.
+Airflow runs the warehouse workflow daily at 06:00 in Asia/Tbilisi. The warehouse
+load and the Power BI refresh are separate events. The diagnostic report covers
+warehouse activity and source freshness.
 
-Open [Retail Analytics.pbix](powerbi/Retail%20Analytics/Retail%20Analytics.pbix)
-in Power BI Desktop. [Editable PBIP source](powerbi/Retail%20Analytics/Retail%20Analytics.pbip)
-is included beside it. The verified embedded SQL snapshot shows net revenue **190 GEL**,
-gross profit **98 GEL**, **2 orders** and average order value **140 GEL**.
-Its PostgreSQL source switch is prepared; direct connector refresh still requires
-local credentials and has not been verified. Airflow does not refresh the PBIX.
+## Quick start
 
-The application database is available at `127.0.0.1:55432`; Airflow uses a separate
-metadata database. Other Compose projects are not part of this deployment.
-Stop only this stack without deleting data using `./scripts/retail.ps1 -Action Stop`.
-
-## What the project demonstrates
-
-- Python validates synthetic source data before publishing it to PostgreSQL.
-- Raw versions preserve updates; staging selects source-time latest values.
-- A star schema and financial marts handle historical costs and partial returns.
-- Airflow polls immutable SHA-256-verified packages and retries safely.
-- A packaged Power BI report explores sales, refunds, margins, cities and categories.
-- CI verifies Python behavior, PostgreSQL rollback/replay and the actual Airflow DAG.
-
-The minimal commands below are an alternative manual setup. Reuse the original
-database password if a volume already exists; changing an environment variable
-does not change the stored PostgreSQL password.
-
-## Quick start: Docker and PowerShell
-
-Run from this directory with Docker Desktop running:
+From the repository root in PowerShell, with Docker Desktop running. Use a fresh
+demo database to reproduce the totals below.
 
 ```powershell
-$env:RETAIL_DB_PASSWORD = Read-Host 'Password for the new local demo database'
+$env:RETAIL_DB_PASSWORD = Read-Host 'Password for the demo database'
 docker compose up -d --wait db
 docker compose run --rm app generate
 docker compose run --rm app load --batch data/generated/day1.json --costs data/generated/costs.csv
 docker compose run --rm app report
-docker compose run --rm app load --batch data/generated/day2.json
-docker compose run --rm app report
-docker compose run --rm app load --batch data/generated/day2.json
-docker compose run --rm app check
-docker compose run --rm app load --batch data/generated/day3-correction.json
+docker compose run --rm --entrypoint python app -m monitor
+```
+
+Expect **260 GEL net revenue**, **108 GEL gross profit**, and **2 orders** after
+day 1. The first app run builds the Docker image. If a database volume already
+exists, enter its original password. Run `docker compose stop` when finished to
+keep the stored data.
+
+## Failure and recovery demo
+
+Run these commands after the quick start. The synthetic cost file in the example
+has two columns. The loader requires four, so it records the rejection.
+
+```powershell
+'product_id,unit_cost', '1,60.00' | Set-Content -Encoding utf8 data/generated/demo-bad-costs.csv
+docker compose run --rm app load --batch data/generated/day1.json --costs data/generated/demo-bad-costs.csv
+docker compose run --rm --entrypoint python app -m monitor
 docker compose run --rm app report
 ```
 
-The first app run builds the image and needs Docker Hub and Debian package access.
-The password initializes a new database volume; changing the variable later does
-not change an existing database password. Stop without removing data using
-`docker compose stop`.
+The second command is expected to exit with an error. Look for these fields in
+the monitor output:
 
-## Native setup: Python 3.10+ and PostgreSQL 17+
+| Field | What to look for |
+| --- | --- |
+| `latest_attempt.status` | `failed`. The accompanying `error` describes the missing CSV headers. |
+| `last_successful_run` | The successful day 1 run and its completion time. |
+| `latest_source_update` | The same source timestamp as before the rejected batch. |
+| `sources` | The PostgreSQL journal and raw source column behind the report. |
 
-Use a dedicated database created for this project, never an existing learning or
-production database. The ingestion and monitoring CLI need no Python packages.
-Adjust connection settings:
+The financial report still shows the day 1 totals. Replay the original package
+to see a successful attempt with `new_versions: 0`, then load the return and
+correction to reach the Power BI snapshot totals.
+
+```powershell
+docker compose run --rm app load --batch data/generated/day1.json --costs data/generated/costs.csv
+docker compose run --rm app load --batch data/generated/day2.json
+docker compose run --rm app load --batch data/generated/day3-correction.json
+docker compose run --rm app check
+docker compose run --rm app report
+```
+
+| Package | Business event | Net revenue | Gross profit |
+| --- | --- | ---: | ---: |
+| Day 1 | Two orders with three sale lines | 260 GEL | 108 GEL |
+| Day 2 | One keyboard returned for 90 GEL | 170 GEL | 78 GEL |
+| Day 3 | Mouse price corrected from 50 to 70 GEL | 190 GEL | 98 GEL |
+
+## API and agent
+
+Keep the Compose database running and load at least one demo package. Install
+Python 3.10+ and the PostgreSQL client (`psql`) on the host. In the same
+PowerShell session as the quick start, set the connection and start FastAPI.
 
 ```powershell
 $env:PSQL = 'C:\Program Files\PostgreSQL\17\bin\psql.exe'
@@ -95,75 +118,37 @@ $env:PGPORT = '55432'
 $env:PGDATABASE = 'retail'
 $env:PGUSER = 'retail'
 $env:PGPASSWORD = $env:RETAIL_DB_PASSWORD
-python retail.py generate
-python retail.py load --batch data/generated/day1.json --costs data/generated/costs.csv
-python retail.py load --batch data/generated/day2.json
-python retail.py report
-python retail.py check
-```
-
-Alternatively use pgpass.conf. Credentials are inherited through PG* environment
-variables, never passed as command-line arguments. Application schemas are
-created automatically.
-
-## ETL status from the command line
-
-After the first load initializes the application schemas, read the ETL status
-using the same connection settings as the loader.
-
-```powershell
-python -m monitor
-# When using Compose:
-docker compose run --rm --entrypoint python app -m monitor
-```
-
-- `latest_attempt` is the latest PostgreSQL attempt by start time. It includes
-  the source file, run ID, status, timestamps, accepted version count and error.
-- `last_successful_run` is the latest committed load by finish time. A replay
-  can finish successfully with `new_versions` set to `0`.
-- `latest_source_update` is the newest source timestamp accepted into `raw.events`.
-  This can stay the same even when a load succeeds.
-- `checked_at` records when PostgreSQL read the status. `sources` identifies the
-  tables and column behind the result. Timestamps use UTC and missing values are
-  represented as JSON `null`.
-
-The command reads the database without changing it. A failed load still produces
-a JSON report and exit code `0`. If the status query itself fails, the command
-logs the error to stderr and exits with code `1`.
-
-The journal covers database attempts and cost CSV validation rejections. Batch
-JSON and inbox checksum errors can be rejected earlier and appear in the CLI or
-Airflow task logs. Power BI import refresh has its own schedule and is outside
-the status query.
-
-## Local diagnostics API and agent
-
-Use the same PostgreSQL connection settings as the loader. Install the optional
-web dependencies in a virtual environment and start the API on loopback.
-
-```powershell
 python -m venv .venv
 ./.venv/Scripts/python.exe -m pip install -r requirements-api.txt
 ./.venv/Scripts/python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-Open [interactive API docs](http://127.0.0.1:8000/docs) or run these commands in a
-second terminal after loading a demo batch:
+Set `PSQL` to your installed client path, or omit it if `psql` is on `PATH`.
+Leave the server running and open the
+[interactive API docs](http://127.0.0.1:8000/docs). Expand an endpoint, choose
+**Try it out**, then **Execute**.
 
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/status
-Invoke-RestMethod http://127.0.0.1:8000/diagnose -Method Post `
-  -ContentType 'application/json' -Body '{"question":"Why are the figures stale?"}'
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /status` | Returns the same JSON report as `python -m monitor`. |
+| `POST /diagnose` | Takes a question and returns `answer`, `mode`, and the underlying `evidence`. |
+
+Paste this JSON into the request body for `POST /diagnose`.
+
+```json
+{
+  "question": "Why are the figures stale?"
+}
 ```
 
-`GET /status` returns the same evidence as `python -m monitor`. `POST /diagnose`
-returns an explanation alongside that evidence. By default, `mode: demo`
-produces a fixed English summary from the report. Use this mode to run the
-full local demo with no model or external account.
+For the clearest failure demonstration, call both endpoints after rejecting the
+malformed CSV and before replaying the original package. HTTP `200` means the
+API returned a report. The ETL outcome is inside `latest_attempt.status`.
+HTTP `503` means the service could not read the status.
 
-To enable model answers, install and start Ollama, then select a tool-capable
-model in the terminal that starts Uvicorn. Restart the API after setting the
-variable.
+The default `demo` mode returns a template-based summary. For model-generated
+answers, install and start [Ollama](https://ollama.com/), stop Uvicorn, and
+restart it in the same terminal with a tool-capable model selected.
 
 ```powershell
 ollama pull qwen3:4b
@@ -171,124 +156,74 @@ $env:RETAIL_OLLAMA_MODEL = 'qwen3:4b'
 ./.venv/Scripts/python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-In `mode: ollama`, the model requests the `read_etl_status` tool once. The tool
-takes no arguments and returns a read-only snapshot. The response includes that
-same snapshot so a reader can check the explanation. The service is intended
-for a local synthetic-data demo and exposes operational error messages.
+The agent accepts one `read_etl_status` tool call with no arguments. The same
+report is returned as `evidence`. The API is intended for a loopback-only demo
+with synthetic data and operational error messages. Tests verify the Ollama
+request and response contract with a stubbed model response. A live Ollama
+generation remains unverified.
 
-To demo a malformed cost file against a dedicated database, load the generated
-day 1 data successfully, then replay it with a damaged cost CSV.
+## Warehouse guarantees and boundaries
+
+- **Order-line and return-event grain.** Sales and returns have separate facts.
+  Customer, product, and date dimensions are shared. Returns are aggregated
+  before joining sales so multiple events cannot multiply revenue.
+- **Historical cost and partial returns.** Each sale uses the cost effective on
+  its sale date. Returns use the original cost and a proportional discount.
+  Cumulative allocation preserves cents across multiple partial returns.
+- **Replay and corrections.** A source version is keyed by entity, record ID,
+  and source timestamp. Exact duplicates are skipped. Conflicting payloads
+  with the same key fail. Staging selects the latest source time, which lets
+  older arrivals coexist with corrections.
+- **Atomic publication.** A transaction serializes publication and commits raw
+  versions, warehouse changes, quality checks, and successful status together.
+  SQL failures roll back the package. Cost CSV rejections are recorded before
+  publication. Batch JSON and inbox checksum errors may appear only in task logs.
+- **Local scope.** Raw ingestion is incremental and the SQL model refreshes
+  from all latest versions. Airflow publishes one package per transaction.
+  Abrupt termination can leave a running audit row. Customer and product
+  attributes use Type 1 updates. Records omitted from later batches remain in
+  the warehouse.
+
+## Other ways to run
+
+For the scheduled workflow, follow the
+[Airflow runbook](airflow/README.md). The Windows helper prepares the immutable
+inbox, triggers the DAG, and manages local credentials.
+
+For a native setup, use a separate PostgreSQL 17+ database and set the same
+`PG*` variables shown above to match that server. The CLI uses the Python
+standard library plus `psql`. Run these commands from the repository root.
 
 ```powershell
-'product_id,unit_cost', '1,60.00' | Set-Content data/generated/demo-bad-costs.csv
-python retail.py load --batch data/generated/day1.json --costs data/generated/demo-bad-costs.csv
+python retail.py generate
+python retail.py load --batch data/generated/day1.json --costs data/generated/costs.csv
+python -m monitor
 ```
 
-The load fails with a CSV header error. The API shows the rejection, the last
-successful run, and the unchanged source freshness. Replay with the original
-cost CSV to see a successful run with zero new versions.
+The default synthetic seed is 42. Use an empty dedicated database when testing
+a different seed to avoid conflicting source versions.
 
-## Demo and expected results
-
-- Day 1: two orders, three lines, revenue 260 GEL, COGS 152, gross profit 108.
-  Order 1 has two lines. Average order value is 260 / 2 = 130.
-- Day 2: one keyboard is returned. Its discounted price was 90 and cost was 60.
-  All-period net revenue becomes 170, net COGS 92, gross profit 78.
-- Repeating day 2 inserts zero new versions and leaves financial results unchanged.
-- Day 3 corrects the mouse price from 50 to 70. Net revenue becomes 190 and
-  gross profit 98. Replaying the older day 1 cannot undo the correction.
-
-Generate a larger dataset with `python retail.py generate --extra-orders 10000`.
-The default seed is 42. Do not load a different seed into the same database:
-conflicting payloads with identical business keys and timestamps are rejected.
-
-## Ingestion and reliability
-
-Python validates input fields, dates and decimal money strings. Every input
-JSON object must have unique keys, including nested source records. Cost CSVs
-must have exactly the four documented columns with unique headers and complete rows;
-column order is unrestricted and a header-only file is a valid empty update.
-Each database attempt is recorded in ops.runs. A single transaction serializes publication,
-accepts raw versions, refreshes the model, runs quality checks and marks success.
-Failure rolls back raw and model changes; failed status is recorded separately.
-Malformed cost CSV input is recorded as a failed attempt before publication.
-Malformed batch JSON can still fail before connecting to the database.
-
-Raw stores accepted source versions, JSON payloads, ingestion timestamps and run
-IDs. The version key is entity + record ID + source updated_at. Exact duplicates
-are skipped; different payloads with the same version key fail. staging.latest
-selects the newest source timestamp rather than the latest arrival.
-
-Batches can contain only changed records. Late events are not filtered by a
-global watermark. Missing records do not imply deletion.
-
-## Model and business rules
-
-- fact_sales grain: one order line; fact_returns grain: one return event.
-- Shared dimensions: customer, product and date. Customer/product attributes use
-  Type 1 updates; historical attribute labels would require an SCD2 extension.
-- product_cost contains effective dates. Sales use the most recent cost effective
-  on the sale date. Missing historical costs fail; future costs do not rewrite
-  past profit. Correcting a historical cost intentionally restates affected sales.
-- Currency: GEL; amounts use NUMERIC with two decimals. Tax, shipping, cancellations
-  and currency conversion are outside the first version.
-- Discount is the total line discount, not a per-unit discount.
-- Returns refund the proportional discounted sale price and restore usable stock
-  at the original cost. Damaged inventory requires a separate write-off rule.
-- Cumulative allocation preserves cents across multiple partial returns.
-- mart.sales_line aggregates returns before joining, preserving sales grain.
-- mart.movements recognizes sales on sale dates and refunds on return dates.
-  mart.daily_finance aggregates those movements by day.
-- mart.freshness separates successful load time from the latest source timestamp.
-
-## Verification and current limitations
-
-See [recorded validation results](docs/validation.md).
+## Tests
 
 ```powershell
 python -m unittest discover -s tests -v
-# Only against a dedicated EMPTY test database:
-$env:RETAIL_TEST_DB = '1'
-python tests/integration.py
+python -m pip install -r requirements-test.txt
+python -m pytest -q tests/api
 ```
 
-Integration tests reject existing application schemas and never reset databases.
-Use a fresh test database for each run. Coverage includes retries, corrections,
-old batches, partial returns, historical costs, rounding and atomic rollback.
-`tests/inbox_integration.py` and `tests/report_integration.py` each require another
-empty dedicated database. The latter coordinates two real PostgreSQL sessions to
-verify that report quality checks and totals share one consistent snapshot.
-Install `requirements-test.txt` and run `python -m pytest -q tests/api` to verify
-the API and tool-call contract. The API integration test requires its own empty
-database and `RETAIL_TEST_DB=1`.
-SQL validates references, quantities, source reconciliation and order consistency.
+Database integration tests require `RETAIL_TEST_DB=1` and a separate empty
+database for each suite. They cover malformed input, rollback, replay, historical
+costs, returns, concurrent publication during report validation, and API status
+after a rejected file. The [GitHub Actions workflow](.github/workflows/ci.yml)
+runs the PostgreSQL and API checks and loads the DAG in the pinned Airflow
+image. See [recorded validation results](docs/validation.md).
 
-Raw ingestion is incremental; the SQL model currently refreshes from all latest
-versions. This is not an optimized million-row pipeline. Abrupt termination can
-leave a running audit entry. Stale-run detection, deletion handling, schema migrations
-and concurrent-run tests remain future work. Airflow scheduling is implemented as a
-local standalone deployment; production HA and external notifications are not configured.
-Ready packages are retained and replayed rather than tracked in an optimized file catalog.
-Transactions are atomic per package, not for an entire multi-package DAG run.
+## Read the code
 
-The [CI workflow](.github/workflows/ci.yml) runs unit tests and the end-to-end
-PostgreSQL, inbox and report concurrency scenarios plus DAG import in the pinned
-Airflow image on push and pull request. It also supports manual runs.
-See [GitHub Actions](https://github.com/David-saytrue/retail-analytics-platform/actions)
-for the latest execution status.
-
-## Learning path
-
-1. Read [Lesson 1](docs/lesson-01.md), run the demo and explain each result.
-2. Inspect raw.events, staging.latest, dwh tables and mart views in DBeaver.
-3. Open the [Power BI report](powerbi/README.md), explain its measures and reconcile
-   both all-period and filtered results against SQL.
-4. Follow the [Airflow runbook](airflow/README.md), inspect successful tasks and explain
-   how checksums, retries, transactions and quarantine handle failed input.
-5. Optional extensions: a real external source, PostgreSQL-connected report refresh,
-   monitoring/alerts, scaling and a short demo video.
-
-Official references: [psql](https://www.postgresql.org/docs/17/app-psql.html),
-[ON CONFLICT](https://www.postgresql.org/docs/17/sql-insert.html),
-[PostgreSQL JSON](https://www.postgresql.org/docs/17/functions-json.html),
-[Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/).
+| Path | Start here to understand |
+| --- | --- |
+| [`retail.py`](retail.py) and [`sql/`](sql/) | Input validation, warehouse tables, financial marts, and quality checks |
+| [`pipeline.py`](pipeline.py) and [Airflow DAG](airflow/dags/retail_daily_ingestion.py) | Verified inbox packages, scheduling, and publication |
+| [`monitor.py`](monitor.py) | How the diagnostic snapshot is built from PostgreSQL |
+| [`api.py`](api.py) and [`agent.py`](agent.py) | HTTP endpoints and the agent's read-only tool |
+| [Lesson 1](docs/lesson-01.md) | A step-by-step walkthrough of the sample retail numbers |
