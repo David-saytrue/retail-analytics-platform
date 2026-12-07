@@ -2,11 +2,13 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from monitor import read_status
 from retail import generate, initialize, load, psql
 
 
@@ -35,12 +37,22 @@ class PipelineTests(unittest.TestCase):
         return psql('SELECT sum(net_revenue), sum(gross_profit) FROM mart.sales_line;')
 
     def test_end_to_end(self):
+        empty_report = read_status()
+        self.assertIsNone(empty_report.latest_attempt)
+        self.assertIsNone(empty_report.last_successful_run)
+        self.assertIsNone(empty_report.latest_source_update)
         first = json.loads(load(self.root/'day1.json', self.root/'costs.csv'))
+        first_report = read_status()
+        self.assertEqual(first_report.latest_attempt.run_id, first['run_id'])
+        self.assertEqual(first_report.last_successful_run, first_report.latest_attempt)
         self.assertEqual(first['new_versions'], 11)
         self.assertEqual(self.totals(), '260.00|108.00')
         self.assertEqual(psql('SELECT count(*), count(DISTINCT order_id) FROM mart.sales_line;'), '3|2')
         repeated = json.loads(load(self.root/'day1.json', self.root/'costs.csv'))
         self.assertEqual(repeated['new_versions'], 0)
+        repeated_report = read_status()
+        self.assertEqual(repeated_report.last_successful_run.run_id, repeated['run_id'])
+        self.assertEqual(repeated_report.latest_source_update, first_report.latest_source_update)
         self.assertEqual(self.totals(), '260.00|108.00')
 
         load(self.root/'day2.json')
@@ -98,6 +110,32 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(psql('SELECT sum(refund) FROM dwh.fact_returns WHERE line_id=4;'), '0.01')
         self.assertEqual(self.totals(), '100.00|68.00')
         psql((Path(__file__).resolve().parents[1]/'sql/03_checks.sql').read_text())
+
+        previous = read_status()
+        stamp = '2026-01-07T12:00:00Z'
+        batch = self.batch('missing-historical-cost.json', {
+            'products': [dict(id=4, name='Pen', category='Stationery', updated_at=stamp)],
+            'sales': [{**line, 'id': 5, 'order_id': 4, 'product_id': 4,
+                       'date': '2026-01-06', 'updated_at': stamp}],
+        })
+        costs = self.root/'late-cost.csv'
+        costs.write_text('product_id,effective_from,unit_cost,updated_at\n'
+                         f'4,2026-01-07,0.01,{stamp}\n', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, 'unit_cost'):
+            load(batch, costs)
+
+        cli = subprocess.run([sys.executable, '-m', 'monitor'],
+                             cwd=Path(__file__).resolve().parents[1],
+                             check=True, capture_output=True, text=True, encoding='utf-8')
+        report = json.loads(cli.stdout)
+        self.assertEqual(cli.stderr, '')
+        self.assertEqual(report['latest_attempt']['status'], 'failed')
+        self.assertEqual(report['latest_attempt']['source_file'], batch.name)
+        self.assertIn('unit_cost', report['latest_attempt']['error'])
+        self.assertEqual(report['last_successful_run']['run_id'], previous.last_successful_run.run_id)
+        self.assertEqual(report['latest_source_update'], previous.latest_source_update)
+        self.assertEqual(report['sources']['latest_attempt'], 'ops.runs')
+        self.assertEqual(self.totals(), '100.00|68.00')
 
 
 if __name__ == '__main__':

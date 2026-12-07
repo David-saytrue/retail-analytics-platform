@@ -105,6 +105,36 @@ Alternatively use pgpass.conf. Credentials are inherited through PG* environment
 variables, never passed as command-line arguments. Application schemas are
 created automatically.
 
+## ETL status from the command line
+
+After the first load initializes the application schemas, read the ETL status
+using the same connection settings as the loader.
+
+```powershell
+python -m monitor
+# When using Compose:
+docker compose run --rm --entrypoint python app -m monitor
+```
+
+- `latest_attempt` is the latest PostgreSQL attempt by start time. It includes
+  the source file, run ID, status, timestamps, accepted version count and error.
+- `last_successful_run` is the latest committed load by finish time. A replay
+  can finish successfully with `new_versions` set to `0`.
+- `latest_source_update` is the newest source timestamp accepted into `raw.events`.
+  This can stay the same even when a load succeeds.
+- `checked_at` records when PostgreSQL read the status. `sources` identifies the
+  tables and column behind the result. Timestamps use UTC and missing values are
+  represented as JSON `null`.
+
+The command reads the database without changing it. A failed load still produces
+a JSON report and exit code `0`. If the status query itself fails, the command
+logs the error to stderr and exits with code `1`.
+
+The journal covers attempts that reach PostgreSQL. Malformed CSV or JSON and
+inbox checksum errors can be rejected earlier and appear only in the CLI or
+Airflow task output. A successful load describes the warehouse. Power BI import
+refresh has its own schedule and is outside the status query.
+
 ## Demo and expected results
 
 - Day 1: two orders, three lines, revenue 260 GEL, COGS 152, gross profit 108.
