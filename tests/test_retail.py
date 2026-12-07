@@ -41,7 +41,7 @@ class InputTests(unittest.TestCase):
                 costs.write_text(content, encoding='utf-8')
                 with self.subTest(content=content), patch('retail.psql') as database:
                     with self.assertRaisesRegex(ValueError, 'costs'):
-                        load(batch, costs)
+                        events(batch, costs)
                     database.assert_not_called()
             costs.write_text(header + '\n' + row + '\n', encoding='utf-8')
             self.assertEqual(events(batch, costs)[0]['payload']['unit_cost'], '60.00')

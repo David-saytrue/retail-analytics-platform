@@ -85,7 +85,8 @@ not change an existing database password. Stop without removing data using
 ## Native setup: Python 3.10+ and PostgreSQL 17+
 
 Use a dedicated database created for this project, never an existing learning or
-production database. No Python packages are required. Adjust connection settings:
+production database. The ingestion and monitoring CLI need no Python packages.
+Adjust connection settings:
 
 ```powershell
 $env:PSQL = 'C:\Program Files\PostgreSQL\17\bin\psql.exe'
@@ -130,10 +131,62 @@ The command reads the database without changing it. A failed load still produces
 a JSON report and exit code `0`. If the status query itself fails, the command
 logs the error to stderr and exits with code `1`.
 
-The journal covers attempts that reach PostgreSQL. Malformed CSV or JSON and
-inbox checksum errors can be rejected earlier and appear only in the CLI or
-Airflow task output. A successful load describes the warehouse. Power BI import
-refresh has its own schedule and is outside the status query.
+The journal covers database attempts and cost CSV validation rejections. Batch
+JSON and inbox checksum errors can be rejected earlier and appear in the CLI or
+Airflow task logs. Power BI import refresh has its own schedule and is outside
+the status query.
+
+## Local diagnostics API and agent
+
+Use the same PostgreSQL connection settings as the loader. Install the optional
+web dependencies in a virtual environment and start the API on loopback.
+
+```powershell
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install -r requirements-api.txt
+./.venv/Scripts/python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000
+```
+
+Open [interactive API docs](http://127.0.0.1:8000/docs) or run these commands in a
+second terminal after loading a demo batch:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/status
+Invoke-RestMethod http://127.0.0.1:8000/diagnose -Method Post `
+  -ContentType 'application/json' -Body '{"question":"Why are the figures stale?"}'
+```
+
+`GET /status` returns the same evidence as `python -m monitor`. `POST /diagnose`
+returns an explanation alongside that evidence. By default, `mode: demo`
+produces a fixed English summary from the report. Use this mode to run the
+full local demo with no model or external account.
+
+To enable model answers, install and start Ollama, then select a tool-capable
+model in the terminal that starts Uvicorn. Restart the API after setting the
+variable.
+
+```powershell
+ollama pull qwen3:4b
+$env:RETAIL_OLLAMA_MODEL = 'qwen3:4b'
+./.venv/Scripts/python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000
+```
+
+In `mode: ollama`, the model requests the `read_etl_status` tool once. The tool
+takes no arguments and returns a read-only snapshot. The response includes that
+same snapshot so a reader can check the explanation. The service is intended
+for a local synthetic-data demo and exposes operational error messages.
+
+To demo a malformed cost file against a dedicated database, load the generated
+day 1 data successfully, then replay it with a damaged cost CSV.
+
+```powershell
+'product_id,unit_cost', '1,60.00' | Set-Content data/generated/demo-bad-costs.csv
+python retail.py load --batch data/generated/day1.json --costs data/generated/demo-bad-costs.csv
+```
+
+The load fails with a CSV header error. The API shows the rejection, the last
+successful run, and the unchanged source freshness. Replay with the original
+cost CSV to see a successful run with zero new versions.
 
 ## Demo and expected results
 
@@ -158,7 +211,8 @@ column order is unrestricted and a header-only file is a valid empty update.
 Each database attempt is recorded in ops.runs. A single transaction serializes publication,
 accepts raw versions, refreshes the model, runs quality checks and marks success.
 Failure rolls back raw and model changes; failed status is recorded separately.
-Malformed input is rejected before connecting and has no database run entry.
+Malformed cost CSV input is recorded as a failed attempt before publication.
+Malformed batch JSON can still fail before connecting to the database.
 
 Raw stores accepted source versions, JSON payloads, ingestion timestamps and run
 IDs. The version key is entity + record ID + source updated_at. Exact duplicates
@@ -204,6 +258,9 @@ old batches, partial returns, historical costs, rounding and atomic rollback.
 `tests/inbox_integration.py` and `tests/report_integration.py` each require another
 empty dedicated database. The latter coordinates two real PostgreSQL sessions to
 verify that report quality checks and totals share one consistent snapshot.
+Install `requirements-test.txt` and run `python -m pytest -q tests/api` to verify
+the API and tool-call contract. The API integration test requires its own empty
+database and `RETAIL_TEST_DB=1`.
 SQL validates references, quantities, source reconciliation and order consistency.
 
 Raw ingestion is incremental; the SQL model currently refreshes from all latest

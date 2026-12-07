@@ -1,4 +1,6 @@
 .test-pg/
+.venv/
+.pytest_cache/
 __pycache__/
 data/generated/
 *.log

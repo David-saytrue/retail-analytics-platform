@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import os
 from pathlib import Path
 import random
@@ -103,30 +104,45 @@ def read_json(path: Path) -> object:
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
 
 
+class CostInputError(ValueError):
+    """A readable, row-value-free cost validation error."""
+
+
+def read_costs(costs: Path) -> list[dict]:
+    rows = []
+    try:
+        with costs.open(encoding='utf-8', newline='') as stream:
+            reader = csv.DictReader(stream, strict=True)
+            headers = reader.fieldnames or []
+            if len(headers) != len(FIELDS['costs']) or set(headers) != FIELDS['costs']:
+                raise CostInputError(f'costs: expected exactly {sorted(FIELDS["costs"])} headers')
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise CostInputError(f'costs: incomplete or extra fields at CSV line {reader.line_num}')
+                if not row['product_id'].isascii() or not row['product_id'].isdecimal():
+                    raise CostInputError(f'costs.product_id: expected decimal digits at CSV line {reader.line_num}')
+                try:
+                    row['product_id'] = int(row['product_id'])
+                    rows.append(normalize('costs', row))
+                except ValueError as exc:
+                    raise CostInputError(f'costs: invalid value at CSV line {reader.line_num}') from exc
+    except (csv.Error, UnicodeError, OSError) as exc:
+        raise CostInputError('costs: could not read a valid UTF-8 CSV') from exc
+    return rows
+
+
 def events(batch: Path, costs: Path | None) -> list[dict]:
     source = read_json(batch)
     if not isinstance(source, dict) or set(source) - (set(FIELDS) - {'costs'}):
         raise ValueError('Batch must contain only customers/products/sales/returns arrays')
     if costs:
-        with costs.open(encoding='utf-8', newline='') as stream:
-            reader = csv.DictReader(stream)
-            headers = reader.fieldnames or []
-            if len(headers) != len(FIELDS['costs']) or set(headers) != FIELDS['costs']:
-                raise ValueError(f'costs: expected exactly {sorted(FIELDS["costs"])} headers')
-            source['costs'] = []
-            for row in reader:
-                if None in row or any(value is None for value in row.values()):
-                    raise ValueError(f'costs: incomplete or extra fields at CSV line {reader.line_num}')
-                if not row['product_id'].isascii() or not row['product_id'].isdecimal():
-                    raise ValueError(f'costs.product_id: expected decimal digits at CSV line {reader.line_num}')
-                row['product_id'] = int(row['product_id'])
-                source['costs'].append(row)
+        source['costs'] = read_costs(costs)
     versions = {}
     for entity, rows in source.items():
         if not isinstance(rows, list):
             raise ValueError(f'{entity}: expected an array')
         for row in rows:
-            payload = normalize(entity, row)
+            payload = row if entity == 'costs' else normalize(entity, row)
             record_id = (f"{payload['product_id']}:{payload['effective_from']}"
                          if entity == 'costs' else str(payload['id']))
             key = (entity, record_id, payload['updated_at'])
@@ -142,8 +158,23 @@ def initialize() -> None:
     psql((ROOT / 'sql/01_schema.sql').read_text(encoding='utf-8'))
 
 
+def validated_events(batch: Path, costs: Path | None, source_file: str) -> list[dict]:
+    try:
+        return events(batch, costs)
+    except CostInputError as exc:
+        try:
+            initialize()
+            psql('INSERT INTO ops.runs(run_id, source_file, status, started_at, finished_at, error) VALUES '
+                 f"({literal(str(uuid4()))}, {literal(source_file)}, 'failed', "
+                 'statement_timestamp(), statement_timestamp(), '
+                 f'{literal(str(exc))});')
+        except (OSError, RuntimeError):
+            logging.warning('Could not record the cost input rejection in ops.runs.')
+        raise
+
+
 def load(batch: Path, costs: Path | None = None) -> str:
-    incoming = events(batch, costs)
+    incoming = validated_events(batch, costs, batch.name)
     initialize()
     run_id = str(uuid4())
     psql(f"INSERT INTO ops.runs(run_id, source_file, status) VALUES "

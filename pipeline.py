@@ -62,7 +62,7 @@ def publish_batches(inbox: Path, names: list[str]) -> dict:
                     (destination/source.name).write_bytes(source.read_bytes())
             files.append(batch_files(snapshot, name))
         for batch, costs in files:
-            retail.events(batch, costs)
+            retail.validated_events(batch, costs, batch.parent.name)
         new_versions = 0
         for batch, costs in files:
             result = json.loads(retail.load(batch, costs))

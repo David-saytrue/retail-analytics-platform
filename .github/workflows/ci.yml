@@ -43,6 +43,12 @@ jobs:
       - run: python tests/report_integration.py
         env:
           PGDATABASE: retail_report_ci
+      - run: python -m pip install -r requirements-test.txt
+      - name: Create a separate API test database
+        run: createdb retail_api_ci
+      - run: python -m pytest -q tests/api
+        env:
+          PGDATABASE: retail_api_ci
   airflow:
     runs-on: ubuntu-latest
     timeout-minutes: 20

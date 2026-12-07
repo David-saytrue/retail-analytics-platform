@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import logging
 
@@ -56,6 +56,11 @@ class MonitorReport:
     latest_attempt: Run | None
     last_successful_run: Run | None
     latest_source_update: str | None
+    sources: dict[str, str] = field(default_factory=lambda: {
+        'latest_attempt': 'ops.runs',
+        'last_successful_run': 'ops.runs',
+        'latest_source_update': 'raw.events.updated_at',
+    })
 
 
 def read_status() -> MonitorReport:
@@ -80,14 +85,7 @@ def main() -> int:
     except (OSError, RuntimeError, ValueError) as exc:
         logging.error('Could not read ETL status: %s', exc)
         return 1
-    print(json.dumps({
-        **asdict(report),
-        'sources': {
-            'latest_attempt': 'ops.runs',
-            'last_successful_run': 'ops.runs',
-            'latest_source_update': 'raw.events.updated_at',
-        },
-    }, indent=2))
+    print(json.dumps(asdict(report), indent=2))
     return 0
 
 
